@@ -3,6 +3,7 @@ package com.inttegro.payments
 import java.net.HttpURLConnection
 import java.net.URI
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -331,12 +332,12 @@ class CheckoutPaymentSheetAdapter internal constructor(
         }
     }
 
-    // Only the originating attempt may retrieve the intent. Never forward a client
-    // secret to the host app or use one with another account's SDK instance.
+    // StripeAttempt submits once. Transport retries reuse the same request, so neither
+    // the proof nor the client secret needs to live in the adapter's attempt cache.
     internal suspend fun submitStripe(
         session: PaymentSheetSession,
         method: PaymentSheetSession.PaymentMethod,
-        reference: String,
+        reference: String?,
         returnUrl: String,
     ): String? {
         val account = method.stripe
@@ -345,26 +346,25 @@ class CheckoutPaymentSheetAdapter internal constructor(
             method.kind != PaymentSheetSession.PaymentMethod.Kind.STRIPE || session.amount.value <= 0) {
             throw PaymentSheetException("unsupported_payment_method", "Choose an available payment method.")
         }
+        val token = ByteArray(32).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
         val amount = session.amount
         val body = mutableMapOf<String, Any>(
             "order_id" to session.id,
+            "authentication_token" to token,
             "expected_amount" to mapOf("value" to amount.value, "currency" to amount.currency.lowercase()),
         )
-        val field: String
         if (method.source == PaymentSheetSession.PaymentMethod.Source.SAVED) {
-            field = "authentication_token"
+            require(reference == null)
             body["payment_method_id"] = method.id
-            body[field] = reference
         } else {
-            field = if (reference.startsWith("pm_")) "payment_method_id" else "confirmation_token_id"
+            requireNotNull(reference)
+            val field = if (reference.startsWith("pm_")) "payment_method_id" else "confirmation_token_id"
             body["payment_method_data"] = mapOf(
                 "type" to type,
                 "stripe" to mapOf(field to reference, "return_url" to returnUrl),
             )
         }
-        val key = fingerprint(listOf("pay", session.id, amount.currency, amount.value,
-            method.id, reference, returnUrl).joinToString("#"))
-        val response = post("checkout/pay", body, attemptKeys.computeIfAbsent(key) { UUID.randomUUID().toString() })
+        val response = post("checkout/pay", body, UUID.randomUUID().toString())
         val order = response.requireOrder(telemetry, "checkout.pay")
         order.requireMatchingOrder(session.id)
         val payment = order.optJSONObject("payment")
@@ -372,13 +372,17 @@ class CheckoutPaymentSheetAdapter internal constructor(
             throw it.toPaymentSheetException("confirmation_failed", "The payment could not be authorized.")
                 .withMetadata(response)
         }
-        if (!reference.startsWith("ctoken_") &&
+        if (reference?.startsWith("ctoken_") != true &&
             payment?.optJSONObject("next_action")?.optString("type") != "authenticate_payment") return null
 
-        val intent = post("checkout/stripe_intent", mapOf("order_id" to session.id, field to reference), null)
-            .decodeEnvelope(telemetry, "checkout.stripe_intent").optJSONObject("stripe")
-        val secret = intent?.optString("client_secret")
-        if (NativeStripeAccount.parse(intent) != account || secret == null ||
+        val credentials = post(
+            "checkout/payment_credentials",
+            mapOf("order_id" to session.id, "authentication_token" to token),
+            null,
+        ).decodeEnvelope(telemetry, "checkout.payment_credentials").optJSONObject("payment_credentials")
+        val stripe = credentials?.optJSONObject("stripe")
+        val secret = stripe?.opt("client_secret") as? String
+        if (credentials?.opt("provider") != "stripe" || NativeStripeAccount.parse(stripe) != account || secret == null ||
             !secret.startsWith("pi_") || "_secret_" !in secret) {
             throw PaymentSheetException("invalid_checkout_response", "Could not verify payment details.")
         }
@@ -550,7 +554,7 @@ class CheckoutPaymentSheetAdapter internal constructor(
                 throw error
             }
             if (response.statusCode == 503 &&
-                idempotencyKey != null &&
+                (idempotencyKey != null || path == "checkout/payment_credentials") &&
                 attempt == 0 &&
                 response.retryAfterSeconds != null
             ) {
@@ -721,7 +725,7 @@ private class HttpCheckoutTransport(baseUrl: String) : CheckoutTransport {
                 doOutput = true
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "inttegro-sdk-android/0.5.0")
+                setRequestProperty("User-Agent", "inttegro-sdk-android/0.5.1")
                 idempotencyKey?.let { setRequestProperty("Idempotency-Key", it) }
                 headers.forEach { (name, value) -> setRequestProperty(name, value) }
             }

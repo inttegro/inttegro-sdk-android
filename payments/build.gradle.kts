@@ -9,7 +9,7 @@ plugins {
 }
 
 group = "com.inttegro"
-version = "0.5.0"
+version = "0.5.1"
 
 android {
     namespace = "com.inttegro.payments"
@@ -38,6 +38,7 @@ android {
 }
 
 dependencies {
+    implementation("com.google.android.material:material:1.13.0")
     implementation("com.stripe:paymentsheet:24.3.0")
     implementation("com.stripe:payments-core:24.3.0")
     implementation("androidx.activity:activity-compose:1.13.0")

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1 - 2026-12-31
+
+- Provide the Material theme required by the card form on the payment activity, independent of the host app theme.
+- Read payment credentials for the active attempt inside the native payment sheet.
+
 ## 0.5.0 - 2026-12-28
 
 - Show Google Pay, preferred and local methods, then **More payment methods**.

@@ -33,7 +33,6 @@ import com.stripe.android.paymentsheet.CreateIntentResult
 import com.stripe.android.paymentsheet.PaymentSheet as StripeSheet
 import com.stripe.android.paymentsheet.PaymentSheetResult as StripeResult
 import com.stripe.android.view.CardInputWidget
-import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -50,7 +49,7 @@ internal class StripeAttempt(
     private val sent = AtomicBoolean()
     val submitted get() = sent.get()
 
-    suspend fun submit(reference: String, returnUrl: String): String? {
+    suspend fun submit(reference: String?, returnUrl: String): String? {
         check(sent.compareAndSet(false, true))
         return checkout.submitStripe(session, method, reference, returnUrl)
     }
@@ -146,7 +145,7 @@ internal fun rememberStripeCollection(
             try {
                 check(attempt.method.stripe == account && account != null && launcher != null)
                 val reference = if (attempt.method.source == PaymentMethod.Source.SAVED) {
-                    ByteArray(32).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+                    null
                 } else {
                     val stripe = Stripe(context, account.publishableKey, account.accountId)
                     requireNotNull(stripe.createPaymentMethod(requireNotNull(params)).id)

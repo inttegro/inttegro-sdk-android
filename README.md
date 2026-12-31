@@ -2,11 +2,11 @@
 
 [Studio guide](https://studio.inttegro.dev/mobile/android)
 
-## Install 0.5.0
+## Install 0.5.1
 
-Download [the Maven repository ZIP](https://github.com/inttegro/inttegro-sdk-android/releases/download/v0.5.0/inttegro-android-0.5.0-maven.zip)
+Download [the Maven repository ZIP](https://github.com/inttegro/inttegro-sdk-android/releases/download/v0.5.1/inttegro-android-0.5.1-maven.zip)
 and verify its checksum against the signed `SHA256SUMS` on the
-[release page](https://github.com/inttegro/inttegro-sdk-android/releases/tag/v0.5.0).
+[release page](https://github.com/inttegro/inttegro-sdk-android/releases/tag/v0.5.1).
 Extract the ZIP into the root of your Android project. It creates an
 `inttegro-maven` directory. Keep both modules there.
 
@@ -31,11 +31,11 @@ Use Android API 26 or later and compile against API 37 or later.
 
 ```kotlin
 dependencies {
-    implementation("com.inttegro:inttegro-payments:0.5.0")
+    implementation("com.inttegro:inttegro-payments:0.5.1")
 }
 ```
 
-For a framework adapter, use `com.inttegro:inttegro-android:0.5.0` instead.
+For a framework adapter, use `com.inttegro:inttegro-android:0.5.1` instead.
 It includes the payments library transitively.
 
 ## Present checkout
@@ -61,7 +61,7 @@ machine and payment UI.
 
 ## Native payment flow
 
-Rebuild your app with version `0.5.0` to offer cards, wallets and eligible local methods.
+Rebuild your app with version `0.5.1` to offer cards, wallets and eligible local methods.
 
 ### Test card payment
 

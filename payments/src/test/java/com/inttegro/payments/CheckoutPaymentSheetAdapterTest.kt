@@ -1101,8 +1101,10 @@ class CheckoutPaymentSheetAdapterTest {
             val field = if (direct) "payment_method_id" else "confirmation_token_id"
             val ref = if (direct) "pm_card123" else "ctoken_ideal123"
             val callback = "stripesdk://payment_return_url/org.example"
-            for (mismatch in listOf(false, true)) {
-                val changed = if (!mismatch) suffix else if (direct) "" else ""","account_id":"acct_unrelated""""
+            for (mismatch in listOf("none", "account", "provider", "key")) {
+                val changed = if (mismatch != "account") suffix else if (direct) "" else ""","account_id":"acct_unrelated""""
+                val provider = if (mismatch == "provider") "unknown" else "stripe"
+                val key = if (mismatch == "key") "pk_test_other" else "pk_test_example"
                 val transport = StubCheckoutTransport(mapOf(
                     "checkout/lookup" to """
                         {"order":{"id":"or_test","status":"requires_payment","payment":{
@@ -1115,8 +1117,8 @@ class CheckoutPaymentSheetAdapterTest {
                     "checkout/pay" to """
                         {"order":{"id":"or_test","status":"requires_payment","payment":{"status":"requires_action","next_action":{"type":"authenticate_payment"}}}}
                     """,
-                    "checkout/stripe_intent" to """
-                        {"stripe":{"client_secret":"pi_test_secret_example","publishable_key":"pk_test_example"$changed}}
+                    "checkout/payment_credentials" to """
+                        {"payment_credentials":{"provider":"$provider","stripe":{"client_secret":"pi_test_secret_example","publishable_key":"$key"$changed}}}
                     """,
                 ))
                 val adapter = CheckoutPaymentSheetAdapter(transport)
@@ -1124,17 +1126,66 @@ class CheckoutPaymentSheetAdapterTest {
                 val method = session.paymentMethods.single()
                 assertEquals(type, method.stripeType)
                 val result = runCatching { adapter.submitStripe(session, method, ref, callback) }
-                if (mismatch) assertEquals(true, result.exceptionOrNull() is PaymentSheetException)
+                if (mismatch != "none") assertEquals(true, result.exceptionOrNull() is PaymentSheetException)
                 else assertEquals("pi_test_secret_example", result.getOrThrow())
-                assertEquals(mapOf("order_id" to "or_test", field to ref), transport.lastBody)
+                val token = transport.payBody?.get("authentication_token") as String
+                assertEquals(true, token.matches(Regex("[0-9a-f]{64}")))
+                assertEquals(mapOf("order_id" to "or_test", "authentication_token" to token), transport.lastBody)
+                assertNull(transport.lastIdempotencyKey)
                 assertEquals(mapOf(
                     "order_id" to "or_test",
+                    "authentication_token" to token,
                     "expected_amount" to mapOf("value" to 1250L, "currency" to "eur"),
                     "payment_method_data" to mapOf("type" to type, "stripe" to mapOf(field to ref, "return_url" to callback)),
                 ), transport.payBody)
                 assertEquals(1, transport.idempotencyKeys.size)
             }
         }
+    }
+
+    @Test
+    fun attachedCardKeepsProofAcrossTransportRetryAndRotatesOnNewAttempt() = runBlocking {
+        val lookup = """
+            {"order":{"id":"or_test","status":"requires_payment","payment":{
+              "amount":{"value":1250,"currency":"EUR"},"payment_method":{"id":"pm_1","type":"card","card":{"last4":"4242"}},
+              "payment_method_types":{"card":{"enabled":true,"stripe":{"publishable_key":"pk_test_example","account_id":"acct_merchant"}}}
+            }}}
+        """
+        val challenge = """
+            {"order":{"id":"or_test","status":"requires_payment","payment":{"next_action":{"type":"authenticate_payment"}}}}
+        """
+        val credentials = """
+            {"payment_credentials":{"provider":"stripe","stripe":{
+              "client_secret":"pi_test_secret_example","publishable_key":"pk_test_example","account_id":"acct_merchant"
+            }}}
+        """
+        val transport = SequencedCheckoutTransport(mutableListOf(
+            CheckoutHttpResponse(200, lookup),
+            CheckoutHttpResponse(503, "{}", retryAfterSeconds = 1),
+            CheckoutHttpResponse(200, challenge),
+            CheckoutHttpResponse(503, "{}", retryAfterSeconds = 1),
+            CheckoutHttpResponse(200, credentials),
+            CheckoutHttpResponse(200, paidCheckout()),
+        ))
+        val adapter = CheckoutPaymentSheetAdapter(transport, retryDelay = {})
+        val session = adapter.retrieve(PaymentSheetConfiguration("or_test"))
+        val saved = session.paymentMethods.single { it.id == "pm_1" }
+        val callback = "stripesdk://payment_return_url/org.example"
+        assertEquals("pi_test_secret_example", adapter.submitStripe(session, saved, null, callback))
+        assertNull(adapter.submitStripe(session, saved, null, callback))
+        assertEquals(listOf("checkout/lookup", "checkout/pay", "checkout/pay",
+            "checkout/payment_credentials", "checkout/payment_credentials", "checkout/pay"), transport.paths)
+        val keys = transport.idempotencyKeys
+        assertEquals(3, keys.size)
+        assertEquals(keys[0], keys[1])
+        assertFalse(keys[1] == keys[2])
+        val bodies = transport.bodies
+        assertEquals(bodies[1], bodies[2])
+        val token = bodies[1]["authentication_token"] as String
+        assertEquals("pm_1", bodies[1]["payment_method_id"])
+        assertEquals(mapOf("order_id" to "or_test", "authentication_token" to token), bodies[3])
+        assertEquals(bodies[3], bodies[4])
+        assertFalse(bodies[5]["authentication_token"] as String == token)
     }
 
     private fun paidCheckout() = """
@@ -1184,6 +1235,8 @@ private class SequencedCheckoutTransport(
     private val responses: MutableList<CheckoutHttpResponse>,
 ) : CheckoutTransport {
     val idempotencyKeys = mutableListOf<String>()
+    val paths = mutableListOf<String>()
+    val bodies = mutableListOf<Map<String, Any>>()
 
     override suspend fun post(
         path: String,
@@ -1192,6 +1245,8 @@ private class SequencedCheckoutTransport(
         headers: Map<String, String>,
     ): CheckoutHttpResponse {
         idempotencyKey?.let(idempotencyKeys::add)
+        paths.add(path)
+        bodies.add(body)
         return responses.removeFirst()
     }
 }
