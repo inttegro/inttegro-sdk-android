@@ -1247,7 +1247,7 @@ private class SequencedCheckoutTransport(
         idempotencyKey?.let(idempotencyKeys::add)
         paths.add(path)
         bodies.add(body)
-        return responses.removeFirst()
+        return responses.removeAt(0)
     }
 }
 
